@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Daftar — Toko Kecil</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">TOKO<span>.</span></div>
+</header>
+
+<main>
+  <form id="registerForm" class="card">
+    <h2>Daftar Akun</h2>
+    <label>Nama <input type="text" name="name" required /></label>
+    <label>Email <input type="email" name="email" required /></label>
+    <label>Password <input type="password" name="password" required minlength="6" /></label>
+    <button type="submit">Daftar</button>
+    <p class="msg" id="registerMsg"></p>
+    <p class="muted">Sudah punya akun? <a class="toggle-link" href="index.html">Login di sini</a></p>
+  </form>
+</main>
+
+<script src="auth.js"></script>
+<script>
+  redirectIfLoggedIn();
+
+  document.getElementById('registerForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const msg = document.getElementById('registerMsg');
+    try {
+      const user = await api(USER_API, '/users/register', {
+        method: 'POST',
+        body: JSON.stringify(Object.fromEntries(fd)),
+      });
+      msg.textContent = `Berhasil daftar sebagai ${user.name}. Mengalihkan ke halaman login...`;
+      setTimeout(() => { window.location.href = 'index.html'; }, 1200);
+    } catch (err) {
+      msg.textContent = 'Gagal: ' + err.message;
+    }
+  });
+</script>
+</body>
+</html>

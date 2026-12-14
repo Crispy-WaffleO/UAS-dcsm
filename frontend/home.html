@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Home — Toko Kecil</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">TOKO<span>.</span></div>
+  <nav class="nav" id="mainNav">
+    <a href="home.html" class="active">Home</a>
+    <a href="cart.html" id="navCart">Lihat Keranjang</a>
+    <a href="history.html" id="navHistory">History</a>
+  </nav>
+  <div class="session">
+    <span id="sessionLabel"></span>
+    <button id="logoutBtn" class="ghost">Keluar</button>
+  </div>
+</header>
+
+<main>
+  <div class="section-head">
+    <h1>Daftar Produk</h1>
+    <button id="refreshProducts" class="ghost">Muat ulang</button>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Gambar</th><th>Nama</th><th>Deskripsi</th><th>Harga</th><th>Stok</th><th id="actionHeader"></th></tr>
+    </thead>
+    <tbody id="productTableBody"></tbody>
+  </table>
+  <p class="msg" id="addCartMsg"></p>
+
+  <div id="adminPanel" style="display:none; margin-top:32px;">
+    <div class="card">
+      <h2>+ Tambah Produk (admin)</h2>
+      <form id="productForm">
+        <label>Nama <input name="name" required /></label>
+        <label>Deskripsi <input name="description" /></label>
+        <label>Harga <input name="price" type="number" step="0.01" min="0" required /></label>
+        <label>Stok <input name="stock" type="number" min="0" required /></label>
+        <label>Gambar (jpeg/png/webp, maks 2 MiB) <input type="file" name="image" accept="image/jpeg,image/png,image/webp" /></label>
+        <button type="submit">Simpan Produk</button>
+      </form>
+      <p class="msg" id="productFormMsg"></p>
+    </div>
+  </div>
+</main>
+
+<script src="auth.js"></script>
+<script>
+(async () => {
+  await consumeOidcToken();
+  requireLogin();
+  renderSessionLabel();
+
+  // ---------- KONDISI JIKA USER ADALAH ADMIN ----------
+  const isAdmin = state.user?.isAdmin;
+
+  if (isAdmin) {
+    // 1. Hilangkan menu "Lihat Keranjang" dan "History"
+    document.getElementById('navCart')?.remove();
+    document.getElementById('navHistory')?.remove();
+
+    // 2. Tampilkan panel admin tambah produk
+    document.getElementById('adminPanel').style.display = 'block';
+    
+    // 3. Tambahkan link "Semua Order (Admin)" ke navigasi
+    const adminLink = document.createElement('a');
+    adminLink.href = 'admin-orders.html';
+    adminLink.textContent = 'Semua Order (Admin)';
+    document.getElementById('mainNav').appendChild(adminLink);
+    
+    // 4. Hilangkan border/kolom aksi paling kanan di header tabel agar rapi
+    document.getElementById('actionHeader')?.remove();
+  }
+
+  document.getElementById('productForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const msg = document.getElementById('productFormMsg');
+    const fileInput = e.target.querySelector('input[name="image"]');
+    const file = fileInput?.files?.[0] || null;
+    try {
+      const created = await api(PRODUCT_API, '/products', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: fd.get('name'),
+          description: fd.get('description') || undefined,
+          price: Number(fd.get('price')),
+          stock: Number(fd.get('stock')),
+        }),
+      });
+      if (file) {
+        const up = new FormData();
+        up.append('image', file);
+        const res = await fetch(`${PRODUCT_API}/products/${created.id}/image`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${state.token}` },
+          body: up,
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error('upload gambar: ' + (data.error || `HTTP ${res.status}`));
+        }
+      }
+      msg.textContent = 'Produk tersimpan.';
+      e.target.reset();
+      loadProducts();
+    } catch (err) {
+      msg.textContent = 'Gagal: ' + err.message;
+    }
+  });
+
+  async function loadProducts() {
+    const tbody = document.getElementById('productTableBody');
+    const cols = isAdmin ? '5' : '6';
+    // Sesuaikan colspan saat loading jika kolom aksi dibuang
+    tbody.innerHTML = `<tr><td colspan="${cols}" class="muted">Memuat produk...</td></tr>`;
+    try {
+      const products = await api(PRODUCT_API, '/products');
+      if (products.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${cols}" class="muted">Belum ada produk.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = products.map((p) => `
+        <tr>
+          <td>${p.image_key ? `<img src="${PRODUCT_API}/products/${p.id}/image" alt="" loading="lazy" style="max-width:64px;max-height:64px;" />` : '<span class="muted">-</span>'}</td>
+          <td>${p.name}</td>
+          <td class="muted">${p.description || '-'}</td>
+          <td>${money(p.price)}</td>
+          <td>${p.stock > 0 ? p.stock : 'habis'}</td>
+          ${isAdmin ? '' : `<td><button data-id="${p.id}" class="add-to-cart" ${p.stock < 1 ? 'disabled' : ''}>+ Keranjang</button></td>`}
+        </tr>
+      `).join('');
+      
+      // Pasang event listener hanya jika tombol keranjang di-render (bukan admin)
+      if (!isAdmin) {
+        tbody.querySelectorAll('.add-to-cart').forEach((btn) => {
+          btn.addEventListener('click', () => addToCart(btn.dataset.id));
+        });
+      }
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="${cols}" class="error">Gagal memuat produk: ${err.message}</td></tr>`;
+    }
+  }
+
+  async function addToCart(productId) {
+    const msg = document.getElementById('addCartMsg');
+    try {
+      await api(CART_API, `/cart/${currentUserId()}/items`, {
+        method: 'POST',
+        body: JSON.stringify({ productId, quantity: 1 }),
+      });
+      msg.textContent = 'Ditambahkan ke keranjang.';
+    } catch (err) {
+      msg.textContent = 'Gagal: ' + err.message;
+    }
+  }
+
+  document.getElementById('refreshProducts').addEventListener('click', loadProducts);
+  loadProducts();
+})();
+</script>
+</body>
+</html>

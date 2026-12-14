@@ -1,0 +1,183 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: user-db
+  namespace: ecomm
+spec:
+  serviceName: user-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: user-db
+  template:
+    metadata:
+      labels:
+        app: user-db
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        env:
+        - name: POSTGRES_USER
+          value: "postgres"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-auth
+              key: POSTGRES_PASSWORD
+        - name: POSTGRES_DB
+          value: "user_db"
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - containerPort: 5432
+        volumeMounts:
+        - name: user-db-storage
+          mountPath: /var/lib/postgresql/data
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - postgres
+            - -d
+            - user_db
+          initialDelaySeconds: 10
+          periodSeconds: 5
+
+  volumeClaimTemplates:
+  - metadata:
+      name: user-db-storage
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: local-path
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-db
+  namespace: ecomm
+spec:
+  clusterIP: None
+  selector:
+    app: user-db
+  ports:
+  - port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-serv
+  namespace: ecomm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: user-serv
+  template:
+    metadata:
+      labels:
+        app: user-serv
+    spec:
+      hostAliases:
+      - ip: "100.50.25.8"
+        hostnames:
+        - "auth.apptoko.com"
+      containers:
+      - name: node-app
+        image: docker.io/ecomm/user-serv:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 3000
+        env:
+        - name: DB_HOST
+          value: "user-db"
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-auth
+              key: APP_DB_PASSWORD
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-auth
+              key: APP_DB_USER
+        - name: DB_NAME
+          value: "user_db"
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: jwt-secret
+              key: JWT_SECRET
+        - name: AMQP_URL
+          valueFrom:
+            secretKeyRef:
+              name: rabbitmq-auth
+              key: AMQP_URL
+        # >>> PINDAH-JARINGAN: ganti IP/host Authentik sesuai jaringan aktif
+        - name: AUTH_ISSUER
+          value: "https://auth.apptoko.com/application/o/ecomm-app/"
+        - name: NODE_EXTRA_CA_CERTS
+          value: "/etc/ssl/certs/ca.crt"
+        - name: AUTH_CLIENT_ID
+          value: "ecomm-app"
+        - name: AUTH_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: authentik-oidc
+              key: AUTH_CLIENT_SECRET
+              optional: true
+        # >>> PINDAH-JARINGAN: ganti IP/host APP (harus == Redirect URI di Authentik)
+        - name: AUTH_REDIRECT_URI
+          value: "https://apptoko.com/api/user/auth/callback"
+        - name: AUTH_SCOPE
+          value: "openid profile email groups"
+        - name: AUTH_ADMIN_GROUP
+          value: "app-admin"
+        # >>> PINDAH-JARINGAN: ganti IP/host APP (tujuan redirect pasca-login)
+        - name: FRONTEND_URL
+          value: "https://apptoko.com"
+        volumeMounts:
+        - name: ssl-certs
+          mountPath: /etc/ssl/certs/toko.crt
+          subPath: toko.crt
+          readOnly: true
+        - name: all-ca-certs
+          mountPath: /etc/ssl/certs/ca.crt
+          subPath: ca.crt
+          readOnly: true
+        - name: rabbitmq-tls
+          mountPath: /etc/rabbitmq-tls
+          readOnly: true
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: ssl-certs
+        configMap:
+          name: user-serv-ssl-certs
+      - name: all-ca-certs
+        configMap:
+          name: all-ca-certs
+      - name: rabbitmq-tls
+        secret:
+          secretName: rabbitmq-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-serv
+  namespace: ecomm
+spec:
+  selector:
+    app: user-serv
+  ports:
+  - port: 3000
+    targetPort: 3000

@@ -1,0 +1,11 @@
+[Unit]
+Description=Backup bucket gambar tiap 5 menit (offset 2 mnt setelah job DB)
+
+[Timer]
+OnCalendar=*:2/5
+Persistent=true
+RandomizedDelaySec=30
+Unit=backup-bucket.service
+
+[Install]
+WantedBy=timers.target

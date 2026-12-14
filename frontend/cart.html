@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Keranjang — Toko Kecil</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">TOKO<span>.</span></div>
+  <nav class="nav" id="mainNav">
+    <a href="home.html">Home</a>
+    <a href="cart.html" class="active">Lihat Keranjang</a>
+    <a href="history.html">History</a>
+  </nav>
+  <div class="session">
+    <span id="sessionLabel"></span>
+    <button id="logoutBtn" class="ghost">Keluar</button>
+  </div>
+</header>
+
+<main>
+  <h1>Keranjang Saya</h1>
+  <table>
+    <thead>
+      <tr><th>Produk</th><th>Harga</th><th>Qty</th><th>Subtotal</th><th></th></tr>
+    </thead>
+    <tbody id="cartTableBody"></tbody>
+  </table>
+  <button id="checkoutBtn">Checkout</button>
+  <p class="msg" id="checkoutMsg"></p>
+</main>
+
+<script src="auth.js"></script>
+<script>
+  requireLogin();
+  renderSessionLabel();
+
+  if (state.user?.isAdmin) {
+    const adminLink = document.createElement('a');
+    adminLink.href = 'admin-orders.html';
+    adminLink.textContent = 'Semua Order (Admin)';
+    document.getElementById('mainNav').appendChild(adminLink);
+  }
+
+  async function loadCart() {
+    const tbody = document.getElementById('cartTableBody');
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">Memuat keranjang...</td></tr>`;
+    try {
+      const { items, total } = await api(CART_API, `/cart/${currentUserId()}`);
+      if (items.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="muted">Keranjang kosong.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items.map((i) => `
+        <tr>
+          <td>${i.product_name}</td>
+          <td>${money(i.product_price)}</td>
+          <td>${i.quantity}</td>
+          <td>${money(i.product_price * i.quantity)}</td>
+          <td><button data-id="${i.product_id}" class="remove-item danger">Hapus</button></td>
+        </tr>
+      `).join('') + `
+        <tr class="cart-total-row"><td colspan="3">Total</td><td colspan="2">${money(total)}</td></tr>
+      `;
+      tbody.querySelectorAll('.remove-item').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api(CART_API, `/cart/${currentUserId()}/items/${btn.dataset.id}`, { method: 'DELETE' });
+            loadCart();
+          } catch (e) {
+            alert('Gagal hapus: ' + e.message);
+          }
+        });
+      });
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="error">Gagal memuat keranjang: ${err.message}</td></tr>`;
+    }
+  }
+
+  document.getElementById('checkoutBtn').addEventListener('click', async () => {
+    const msg = document.getElementById('checkoutMsg');
+    try {
+      await api(CART_API, `/cart/${currentUserId()}/checkout`, { method: 'POST' });
+      msg.textContent = 'Checkout terkirim, order sedang diproses...';
+      setTimeout(loadCart, 1500);
+    } catch (err) {
+      msg.textContent = 'Gagal checkout: ' + err.message;
+    }
+  });
+
+  loadCart();
+</script>
+</body>
+</html>

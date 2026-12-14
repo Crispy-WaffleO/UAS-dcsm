@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Semua Order (Admin) — Toko Kecil</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">TOKO<span>.</span></div>
+  <nav class="nav" id="mainNav">
+    <a href="home.html">Home</a>
+    <a href="admin-orders.html" class="active">Semua Order (Admin)</a>
+  </nav>
+  <div class="session">
+    <span id="sessionLabel"></span>
+    <button id="logoutBtn" class="ghost">Keluar</button>
+  </div>
+</header>
+
+<main>
+  <div class="section-head">
+    <h1>Semua Order (Admin)</h1>
+    <button id="refreshOrders" class="ghost">Muat ulang</button>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Order ID</th><th>Pembeli</th><th>Status</th><th>Total</th><th>Tanggal</th></tr>
+    </thead>
+    <tbody id="orderTableBody"></tbody>
+  </table>
+</main>
+
+<script src="auth.js"></script>
+<script>
+  requireLogin();
+
+  // proteksi tambahan di sisi frontend: kalau bukan admin, tendang ke home.
+  if (!state.user?.isAdmin) {
+    window.location.href = 'home.html';
+  }
+
+  renderSessionLabel();
+
+  async function loadAllOrders() {
+    const tbody = document.getElementById('orderTableBody');
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">Memuat semua order...</td></tr>`;
+    try {
+      const orders = await api(ORDER_API, `/orders/admin/all`);
+      if (orders.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="muted">Belum ada order sama sekali.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = orders.map((o) => `
+        <tr>
+          <td>${o.id.slice(0, 8)}</td>
+          <td>${o.user_name ? `${o.user_name} (${o.user_email})` : o.user_id.slice(0, 8) + ' (belum tersinkron)'}</td>
+          <td><span class="status-badge">${o.status}</span></td>
+          <td>${money(o.total)}</td>
+          <td class="muted">${new Date(o.created_at).toLocaleString('id-ID')}</td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="error">Gagal memuat: ${err.message}</td></tr>`;
+    }
+  }
+
+  document.getElementById('refreshOrders').addEventListener('click', loadAllOrders);
+  loadAllOrders();
+</script>
+</body>
+</html>

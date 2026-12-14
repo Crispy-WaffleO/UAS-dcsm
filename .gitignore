@@ -1,0 +1,38 @@
+# Secrets & env
+.env
+.env.*
+!.env.example
+secrets/
+!k3s/secrets/
+k3s/secrets/*
+!k3s/secrets/*.template.yaml
+*-secret.yaml
+*.key
+*.pem
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Artefak build lokal (rollback di disk, BUKAN di git)
+*.tar
+
+# Backup / dump (jangan masuk repo; disk OS terbatas)
+*.sql
+*.dump
+backups/
+restic-repo/
+
+# OS / editor
+.DS_Store
+.vscode/
+*.swp
+*.log
+
+# K17 - File rahasia, cadangan, & tidak diperlukan
+BACKUP-MANUAL.txt
+k3s-adapted/
+penerapan-DCSM/
+docs/
+ssl/
+scripts/make-adapted-configmaps.sh

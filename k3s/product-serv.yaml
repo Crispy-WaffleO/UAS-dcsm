@@ -1,0 +1,154 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: product-db
+  namespace: ecomm
+spec:
+  serviceName: product-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: product-db
+  template:
+    metadata:
+      labels:
+        app: product-db
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        env:
+        - name: POSTGRES_USER
+          value: "postgres"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-auth
+              key: POSTGRES_PASSWORD
+        - name: POSTGRES_DB
+          value: "product_db"
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - containerPort: 5432
+        volumeMounts:
+        - name: product-db-storage
+          mountPath: /var/lib/postgresql/data
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - postgres
+            - -d
+            - product_db
+          initialDelaySeconds: 10
+          periodSeconds: 5
+
+  volumeClaimTemplates:
+  - metadata:
+      name: product-db-storage
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: local-path
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-db
+  namespace: ecomm
+spec:
+  clusterIP: None
+  selector:
+    app: product-db
+  ports:
+  - port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: product-serv
+  namespace: ecomm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: product-serv
+  template:
+    metadata:
+      labels:
+        app: product-serv
+    spec:
+      containers:
+      - name: node-app
+        image: docker.io/ecomm/product-serv:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 3000
+        envFrom:
+        - secretRef:
+            name: product-s3
+        env:
+        - name: DB_HOST
+          value: "product-db"
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-auth
+              key: APP_DB_PASSWORD
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-auth
+              key: APP_DB_USER
+        - name: DB_NAME
+          value: "product_db"
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: jwt-secret
+              key: JWT_SECRET
+        - name: AMQP_URL
+          valueFrom:
+            secretKeyRef:
+              name: rabbitmq-auth
+              key: AMQP_URL
+        - name: NODE_EXTRA_CA_CERTS
+          value: "/etc/ssl/certs/ca.crt"
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        volumeMounts:
+        - name: rabbitmq-tls
+          mountPath: /etc/rabbitmq-tls
+          readOnly: true
+        - name: all-ca-certs
+          mountPath: /etc/ssl/certs/ca.crt
+          subPath: ca.crt
+          readOnly: true
+      volumes:
+      - name: rabbitmq-tls
+        secret:
+          secretName: rabbitmq-tls
+      - name: all-ca-certs
+        configMap:
+          name: all-ca-certs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-serv
+  namespace: ecomm
+spec:
+  selector:
+    app: product-serv
+  ports:
+  - port: 3000
+    targetPort: 3000

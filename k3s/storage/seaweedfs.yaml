@@ -1,0 +1,185 @@
+# SeaweedFS 4.54 — S3 store primer di k3s (VM primary, nsiagent)
+# Semua manifest ditulis sendiri sebagai YAML di k3s/storage/ (bukan Helm).
+# Komponen: master + volume + filer + S3 gateway dalam satu proses `weed server`
+# (all-in-one) untuk hemat RAM pada VM tunggal (443Mi tersisa, swap pakai).
+# MicroCeph di host (RGW :8080) TIDAK diubah — berperan sebagai mirror/cadangan.
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs-master
+  namespace: ecomm
+  labels:
+    app: seaweedfs
+    component: master
+spec:
+  selector:
+    app: seaweedfs
+  clusterIP: None
+  ports:
+  - name: master
+    port: 9333
+    targetPort: 9333
+    protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs-volume
+  namespace: ecomm
+  labels:
+    app: seaweedfs
+    component: volume
+spec:
+  selector:
+    app: seaweedfs
+  clusterIP: None
+  ports:
+  - name: volume
+    port: 8080
+    targetPort: 8080
+    protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs-filer
+  namespace: ecomm
+  labels:
+    app: seaweedfs
+    component: filer
+spec:
+  selector:
+    app: seaweedfs
+  clusterIP: None
+  ports:
+  - name: filer
+    port: 8888
+    targetPort: 8888
+    protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs-s3
+  namespace: ecomm
+  labels:
+    app: seaweedfs
+    component: s3
+spec:
+  selector:
+    app: seaweedfs
+  ports:
+  - name: s3
+    port: 8333
+    targetPort: 8333
+    protocol: TCP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: seaweedfs-data
+  namespace: ecomm
+  labels:
+    app: seaweedfs
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: seaweedfs
+  namespace: ecomm
+  labels:
+    app: seaweedfs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: seaweedfs
+  template:
+    metadata:
+      labels:
+        app: seaweedfs
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+      - name: seaweedfs
+        image: docker.io/chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+        imagePullPolicy: IfNotPresent
+        # Gunakan entrypoint image (drops ke user `seaweed` UID 1000 setelah chown /data)
+        args:
+        - server
+        - -master
+        - -volume
+        - -filer
+        - -s3
+        - -ip.bind=0.0.0.0
+        - -master.port=9333
+        - -volume.port=8080
+        - -filer.port=8888
+        - -s3.port=8333
+        - -filer.defaultReplicaPlacement=000
+        - -s3.iam.readOnly=true      # bucket private, tidak anonim
+        - -s3.config=/etc/seaweedfs/s3.json
+        ports:
+        - name: master
+          containerPort: 9333
+          protocol: TCP
+        - name: volume
+          containerPort: 8080
+          protocol: TCP
+        - name: filer
+          containerPort: 8888
+          protocol: TCP
+        - name: s3
+          containerPort: 8333
+          protocol: TCP
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "500m"
+        volumeMounts:
+        - name: seaweedfs-data
+          mountPath: /data
+        - name: seaweedfs-s3-config
+          mountPath: /etc/seaweedfs/s3.json
+          subPath: s3.json
+          readOnly: true
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 9333
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 9333
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          failureThreshold: 3
+      volumes:
+      - name: seaweedfs-data
+        persistentVolumeClaim:
+          claimName: seaweedfs-data
+      - name: seaweedfs-s3-config
+        secret:
+          secretName: seaweedfs-s3-config

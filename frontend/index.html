@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Login — Toko Kecil</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">TOKO<span>.</span></div>
+</header>
+
+<main>
+  <div class="card">
+    <h2>Login</h2>
+    <p id="redirectMsg">Sedang mengarahkan ke halaman autentikasi...</p>
+    <p class="muted">Jika tidak dialihkan otomatis, <a id="ssoLink" class="toggle-link">klik di sini</a>.</p>
+  </div>
+</main>
+
+<script src="auth.js"></script>
+<script>
+  redirectIfLoggedIn();
+
+  const link = document.getElementById('ssoLink');
+  link.href = '/api/user/auth/login';
+
+  // Auto-redirect ke Authentik (OIDC) setelah 800ms
+  setTimeout(() => {
+    window.location.href = '/api/user/auth/login';
+  }, 800);
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+node_modules/
+*.tar
+.env
+.env.local
+npm-debug.log*

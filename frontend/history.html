@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>History — Toko Kecil</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">TOKO<span>.</span></div>
+  <nav class="nav" id="mainNav">
+    <a href="home.html">Home</a>
+    <a href="cart.html">Lihat Keranjang</a>
+    <a href="history.html" class="active">History</a>
+  </nav>
+  <div class="session">
+    <span id="sessionLabel"></span>
+    <button id="logoutBtn" class="ghost">Keluar</button>
+  </div>
+</header>
+
+<main>
+  <div class="section-head">
+    <h1>History Order</h1>
+    <button id="refreshOrders" class="ghost">Muat ulang</button>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Order ID</th><th>Status</th><th>Total</th><th>Tanggal</th></tr>
+    </thead>
+    <tbody id="orderTableBody"></tbody>
+  </table>
+</main>
+
+<script src="auth.js"></script>
+<script>
+  requireLogin();
+  renderSessionLabel();
+
+  if (state.user?.isAdmin) {
+    const adminLink = document.createElement('a');
+    adminLink.href = 'admin-orders.html';
+    adminLink.textContent = 'Semua Order (Admin)';
+    document.getElementById('mainNav').appendChild(adminLink);
+  }
+
+  async function loadOrders() {
+    const tbody = document.getElementById('orderTableBody');
+    tbody.innerHTML = `<tr><td colspan="4" class="muted">Memuat history...</td></tr>`;
+    try {
+      const orders = await api(ORDER_API, `/orders/${currentUserId()}`);
+      if (orders.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" class="muted">Belum ada order.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = orders.map((o) => `
+        <tr>
+          <td>${o.id.slice(0, 8)}</td>
+          <td><span class="status-badge">${o.status}</span></td>
+          <td>${money(o.total)}</td>
+          <td class="muted">${new Date(o.created_at).toLocaleString('id-ID')}</td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="4" class="error">Gagal memuat history: ${err.message}</td></tr>`;
+    }
+  }
+
+  document.getElementById('refreshOrders').addEventListener('click', loadOrders);
+  loadOrders();
+</script>
+</body>
+</html>

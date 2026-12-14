@@ -1,0 +1,54 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ecomm-ingress
+  namespace: ecomm
+  annotations:
+    kubernetes.io/ingress.class: "traefik"
+    traefik.ingress.kubernetes.io/router.middlewares: default-strip-api-prefix@kubernetescrd
+spec:
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend-serv
+            port:
+              number: 80
+      - path: /rabbitmq
+        pathType: Prefix
+        backend:
+          service:
+            name: rabbitmq-service
+            port:
+              number: 15672
+      - path: /api/user
+        pathType: Prefix
+        backend:
+          service:
+            name: user-serv
+            port:
+              number: 3000
+      - path: /api/product
+        pathType: Prefix
+        backend:
+          service:
+            name: product-serv
+            port:
+              number: 3000
+      - path: /api/cart
+        pathType: Prefix
+        backend:
+          service:
+            name: cart-serv
+            port:
+              number: 3000
+      - path: /api/order
+        pathType: Prefix
+        backend:
+          service:
+            name: order-serv
+            port:
+              number: 3000

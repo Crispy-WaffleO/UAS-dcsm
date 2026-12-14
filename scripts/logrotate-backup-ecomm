@@ -1,0 +1,9 @@
+/var/log/backup-ecomm/*.log {
+    weekly
+    rotate 4
+    copytruncate
+    compress
+    missingok
+    notifempty
+    su hermes hermes
+}
