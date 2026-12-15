@@ -45,18 +45,15 @@ function redirectIfLoggedIn() {
 }
 
 function doLogout() {
-  // 1. Hapus token lokal
+  // 1. Hapus token lokal (JWT disimpan di localStorage)
   localStorage.removeItem('token');
   localStorage.removeItem('user');
-  // 2. Redirect ke Authentik logout untuk revoke session di sisi Authentik
-  //    URL ini dibuat dari AUTH_ISSUER dan APP_SLUG di k3s/secrets/authentik-oidc.template.yaml
-  //    dan FRONTEND_URL. Fallback ke URL standar jika env belum di-set.
-  const authentikBase = (typeof AUTH_ISSUER !== 'undefined' && AUTH_ISSUER) ? AUTH_ISSUER.replace('https://', 'http://') : 'http://10.168.153.109:9000';
-  const appSlug = 'ecomm-app';
-  const frontendUrl = (typeof FRONTEND_URL !== 'undefined' && FRONTEND_URL) ? FRONTEND_URL : 'http://192.168.74.167';
-  const nextUrl = encodeURIComponent(frontendUrl + '/index.html');
-  const logoutUrl = `${authentikBase}/application/${appSlug}/logout/?next=${nextUrl}`;
-  window.location.href = logoutUrl;
+  // 2. Redirect ke backend logout endpoint.
+  //    AUTH_ISSUER hanya tersedia di backend (user-serv.yaml), TIDAK di frontend.
+  //    Backend akan handle redirect ke Authentik untuk revoke session di sana,
+  //    lalu Authentik kembali ke index.html. Dengan begitu sesi Authentik
+  //    benar-benar putus, bukan cuma localStorage yang dibersihkan.
+  window.location.href = '/api/user/auth/logout';
 }
 
 // Isi label session + tombol logout di topbar (dipanggil di halaman ber-nav)
