@@ -1,7 +1,7 @@
 # ecomm-app — Micro-service e-commerce di k3s
 
 ## Deskripsi
-Aplikasi mikro-service e-commerce berjalan di k3s (VM App). Mengimplementasikan DCSM (Data/Service Control Security Measures) K05-K17 untuk keamanan data, jaringan, dan operasi.
+Aplikasi mikro-service e-commerce berjalan di k3s (VM App). Mengimplementasikan UAS DCSM
 
 ## Folder Struktur
 
