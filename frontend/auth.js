@@ -29,11 +29,19 @@ function money(n) {
 }
 
 // Panggil ini di halaman yang WAJIB login (home/cart/history).
-// Kalau belum ada token, langsung tendang ke halaman login.
-function requireLogin() {
-  if (!state.token || !state.user) {
-    window.location.href = 'index.html';
+// Validasi token ke server sebelum menampilkan konten.
+// Kalau token tidak valid, bersihkan localStorage dan tendang ke login.
+async function requireLogin() {
+  const token = localStorage.getItem('token');
+  if (!token) return location.replace('/index.html');
+  const r = await fetch('/api/user/users/me', { headers: { Authorization: 'Bearer ' + token } });
+  if (!r.ok) {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    return location.replace('/index.html');
   }
+  state.user = await r.json();
+  renderSessionLabel();
 }
 
 // Panggil ini di halaman login/register.

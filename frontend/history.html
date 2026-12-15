@@ -36,15 +36,16 @@
 
 <script src="auth.js"></script>
 <script>
-  requireLogin();
-  renderSessionLabel();
+  (async () => {
+    await requireLogin();
 
-  if (state.user?.isAdmin) {
-    const adminLink = document.createElement('a');
-    adminLink.href = 'admin-orders.html';
-    adminLink.textContent = 'Semua Order (Admin)';
-    document.getElementById('mainNav').appendChild(adminLink);
-  }
+    if (state.user?.isAdmin) {
+      const adminLink = document.createElement('a');
+      adminLink.href = 'admin-orders.html';
+      adminLink.textContent = 'Semua Order (Admin)';
+      document.getElementById('mainNav').appendChild(adminLink);
+    }
+  })();
 
   async function loadOrders() {
     const tbody = document.getElementById('orderTableBody');

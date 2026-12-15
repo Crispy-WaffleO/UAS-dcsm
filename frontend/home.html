@@ -54,8 +54,7 @@
 <script>
 (async () => {
   await consumeOidcToken();
-  requireLogin();
-  renderSessionLabel();
+  await requireLogin();
 
   // ---------- KONDISI JIKA USER ADALAH ADMIN ----------
   const isAdmin = state.user?.isAdmin;

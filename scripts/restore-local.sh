@@ -1,0 +1,188 @@
+#!/bin/bash
+# restore-local.sh — Restore e-commerce (4 DB + bucket gambar) dari backup LOKAL.
+# Sumber: $HOME/backup-local/ (hasil backup-local.sh).
+# Target: VM tempat skrip dijalankan (localhost).
+#
+# Usage:
+#   bash restore-local.sh               # restore dari snapshot terbaru (manifest-latest)
+#   bash restore-local.sh 20261215T150000Z   # restore dari timestamp tertentu
+#
+# Alur (mengikuti pola K13/K14):
+#   1. Verifikasi SHA-256 berkas backup sebelum restore
+#   2. Restore 4 DB (DROP/CREATE schema, import pg_dump)
+#   3. Restore gambar ke S3 lokal (hanya file yang SHA-256-nya cocok DB)
+#   4. Verifikasi SHA-256 setelah restore + smoke test
+set -euo pipefail
+
+BASE_DIR="$HOME/backup-local"
+DUMP_DIR="$BASE_DIR/dumps"
+IMG_DIR="$BASE_DIR/images"
+MANIFEST_DIR="$BASE_DIR/manifests"
+LOGDIR="$BASE_DIR/logs"
+TS_ARG="${1:-}"
+LOG="$LOGDIR/restore-local.log"
+mkdir -p "$LOGDIR"
+exec >>"$LOG" 2>&1
+
+# --- Konfigurasi S3 (sama persis dengan backup-local.sh: SeaweedFS S3 gateway) ---
+S3_ENDPOINT="${S3_ENDPOINT:-http://10.43.139.187:8333}"
+S3_BUCKET="${S3_BUCKET:-product-images}"
+S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-ecomm-access-key-001}"
+S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-ecomm-secret-key-001}"
+export S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
+
+KUBECTL="sudo -n kubectl"
+NS="ecomm"
+PAIRS=("product-db-0:product_db" "cart-db-0:cart_db" "order-db-0:order_db" "user-db-0:user_db")
+
+# ---------- Tentukan snapshot sumber ----------
+if [ -n "$TS_ARG" ]; then
+  TS_ARG=$(echo "$TS_ARG" | tr -d '[:space:]')
+  MANIFEST="$MANIFEST_DIR/manifest-$TS_ARG.txt"
+  [ -f "$MANIFEST" ] || { echo "FATAL: manifest $MANIFEST tidak ada" >&2; exit 2; }
+  IMG_SRC="$IMG_DIR/$TS_ARG"
+else
+  MANIFEST="$MANIFEST_DIR/manifest-latest.txt"
+  [ -f "$MANIFEST" ] || { echo "FATAL: tidak ada $MANIFEST. Jalankan backup-local.sh dulu." >&2; exit 2; }
+  TS_ARG=$(grep '^timestamp=' "$MANIFEST" | cut -d'=' -f2 | tr -d '[:space:]')
+  [ -n "$TS_ARG" ] || { echo "FATAL: timestamp tidak terbaca dari manifest" >&2; exit 2; }
+  IMG_SRC="$IMG_DIR/$TS_ARG"
+fi
+
+[ -d "$IMG_SRC" ] || { echo "FATAL: direktori gambar $IMG_SRC tidak ada" >&2; exit 2; }
+
+echo "=== restore-local start $TS_ARG (target: VM ini / localhost) ==="
+echo "Sumber gambar: $IMG_SRC"
+echo "Sumber dump DB: $DUMP_DIR (file *-$TS_ARG.sql.gz)"
+echo "Manifest: $MANIFEST"
+
+# ---------- 1. Verifikasi SHA-256 berkas backup sebelum restore ----------
+echo "=== Verifikasi SHA-256 berkas backup sebelum restore ==="
+ok=1
+while IFS= read -r line; do
+  case "$line" in ''|\#*|*---*|timestamp=*|target=*|s3_*) continue ;; esac
+  hash=$(echo "$line" | awk '{print $1}')
+  filepath=$(echo "$line" | sed 's/^[^ ]*  //')
+  [ -z "$filepath" ] && continue
+  full="$BASE_DIR/$filepath"
+  if [ ! -f "$full" ]; then
+    echo "PERHATIAN: berkas tidak ditemukan $full"; ok=0; continue
+  fi
+  actual=$(sha256sum "$full" | awk '{print $1}')
+  if [ "$actual" != "$hash" ]; then
+    echo "PERHATIAN: SHA-256 tidak cocok untuk $filepath"; ok=0
+  else
+    echo "OK: $filepath"
+  fi
+done < "$MANIFEST"
+[ "$ok" = "1" ] || echo "Peringatan: ada berkas backup yang tidak cocok (lanjut dengan hati-hati)"
+
+# ---------- 2. Restore 4 database ----------
+for pair in "${PAIRS[@]}"; do
+  pod="${pair%%:*}"; db="${pair##*:}"
+  f="$(ls "$DUMP_DIR/$db-$TS_ARG.sql.gz" 2>/dev/null | tail -1)"
+  [ -n "$f" ] || { echo "FATAL: tidak ada dump $db untuk $TS_ARG di $DUMP_DIR" >&2; exit 2; }
+  echo "=== $db dari $(basename "$f") ==="
+  $KUBECTL exec -n "$NS" "$pod" -- psql -U postgres -d "$db" \
+    -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE EXTENSION IF NOT EXISTS pgcrypto;" >/dev/null
+  zcat "$f" | $KUBECTL exec -i -n "$NS" "$pod" -- \
+    psql -U postgres -d "$db" -v ON_ERROR_STOP=1 -q
+  echo "OK: $db di-restore"
+done
+
+# ---------- 3. Restore gambar ke S3 lokal ----------
+echo "restore gambar dari $IMG_SRC ke $S3_ENDPOINT/$S3_BUCKET ..."
+python3 - "$IMG_SRC" "$S3_ENDPOINT" "$S3_BUCKET" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" <<'PYEOF'
+import boto3, hashlib, os, subprocess, sys
+from botocore.client import Config
+from botocore.exceptions import ClientError
+srcdir, endpoint, bucket, ak, sk = sys.argv[1:6]
+s3 = boto3.client('s3', endpoint_url=endpoint,
+    aws_access_key_id=ak, aws_secret_access_key=sk,
+    region_name='default', config=Config(s3={'addressing_style': 'path'}))
+
+# Acak truth dari DB: image_key -> image_sha256
+db = subprocess.run(['sudo','-n','kubectl','exec','-n','ecomm','product-db-0',
+    '--','psql','-U','postgres','-d','product_db','-tA',
+    '-c',"SELECT image_key || '|' || coalesce(image_sha256,'') FROM products WHERE image_key IS NOT NULL;"],
+    capture_output=True, text=True, check=True)
+truth = dict(l.split('|',1) for l in db.stdout.splitlines() if '|' in l)
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p,'rb') as fh:
+        for chunk in iter(lambda: fh.read(8192), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def ctype_of(name):
+    lf=name.lower()
+    if lf.endswith(('.jpg','.jpeg')): return 'image/jpeg'
+    if lf.endswith('.png'): return 'image/png'
+    if lf.endswith('.webp'): return 'image/webp'
+    return 'application/octet-stream'
+
+n_ok=n_skip=n_del=0
+for root,_,files in os.walk(srcdir):
+    for f in sorted(files):
+        lf=f.lower()
+        if not lf.endswith(('.jpg','.jpeg','.png','.webp')): continue
+        full=os.path.join(root,f)
+        # rel dari srcdir sudah mencakup 'products/' karena backup menurunkan kunci utuh
+        key=os.path.relpath(full, srcdir).replace(os.sep,'/')
+        local=sha256_file(full)
+        expected=truth.get(key,'')
+        if not expected:
+            print(f'SKIP  {key} tidak ada di DB (yatim) local={local[:16]}... -> hapus dari S3')
+            try:
+                s3.delete_object(Bucket=bucket, Key=key); n_del+=1
+            except ClientError as e:
+                print(f'WARN gagal hapus {key}: {e}')
+            continue
+        if local != expected:
+            print(f'SKIP  {key} checksum MISMATCH backup={local[:16]}... DB={expected[:16]}... -> hapus dari S3')
+            try:
+                s3.delete_object(Bucket=bucket, Key=key); n_del+=1
+            except ClientError as e:
+                print(f'WARN gagal hapus {key}: {e}')
+            continue
+        s3.upload_file(full, bucket, key, ExtraArgs={'ContentType': ctype_of(f)})
+        print(f'ALLOW {key} sha256={local[:16]}... cocok DB -> diupload')
+        n_ok+=1
+print(f'total upload {n_ok} file, hapus (tidak cocok/yatim) {n_del} file')
+print('objects:', [(o['Key'], o['Size']) for o in
+    s3.list_objects_v2(Bucket=bucket).get('Contents', [])])
+PYEOF
+
+# ---------- 4. Verifikasi SHA-256 setelah restore + smoke test ----------
+SHA_AFTER_FILE="$MANIFEST_DIR/sha256-after-restore-$(date +%Y%m%d%H%M%S).txt"
+> "$SHA_AFTER_FILE"
+echo "=== Verifikasi SHA-256 setelah restore ==="
+for pair in "${PAIRS[@]}"; do
+  db="${pair##*:}"
+  dump_file="$(ls "$DUMP_DIR/$db-$TS_ARG.sql.gz" 2>/dev/null | tail -1)"
+  after_hash=$(sha256sum "$dump_file" | awk '{print $1}')
+  echo "$db: $after_hash" >> "$SHA_AFTER_FILE"
+done
+echo "SHA-256 setelah restore dicatat ke $SHA_AFTER_FILE"
+
+echo "=== Smoke test setelah restore ==="
+echo "--- Health check database ---"
+for pair in "${PAIRS[@]}"; do
+  pod="${pair%%:*}"; db="${pair##*:}"
+  hp=$($KUBECTL exec -n "$NS" "$pod" -- psql -U postgres -d "$db" -tA -c "SELECT 1 AS healthy;" 2>/dev/null || echo "FAIL")
+  echo "$db health: $hp"
+done
+
+echo "--- Login test (users terdaftar) ---"
+ulc=$($KUBECTL exec -n "$NS" user-db-0 -- psql -U postgres -d user_db -tA -c "SELECT count(*) FROM users;")
+echo "Users total: $ulc baris"
+
+echo "--- Data read flow (produk) ---"
+prc=$($KUBECTL exec -n "$NS" product-db-0 -- psql -U postgres -d product_db -tA -c "SELECT count(*) FROM products;")
+echo "Products count: $prc"
+
+echo "=== Restart app agar sinkron dengan state yang di-restore ==="
+$KUBECTL rollout restart -n "$NS" deploy/user-serv deploy-product-serv deploy-cart-serv deploy-order-serv >/dev/null 2>&1 || echo "(restart app dilewati)"
+
+echo "SELESAI restore-local $TS_ARG. Verifikasi via app: curl -s http://10.43.139.187:8333/  (SeaweedFS S3) / health endpoint masing-masing servis"

@@ -35,14 +35,14 @@
 
 <script src="auth.js"></script>
 <script>
-  requireLogin();
+  (async () => {
+    await requireLogin();
 
-  // proteksi tambahan di sisi frontend: kalau bukan admin, tendang ke home.
-  if (!state.user?.isAdmin) {
-    window.location.href = 'home.html';
-  }
-
-  renderSessionLabel();
+    // proteksi tambahan di sisi frontend: kalau bukan admin, tendang ke home.
+    if (!state.user?.isAdmin) {
+      window.location.href = 'home.html';
+    }
+  })();
 
   async function loadAllOrders() {
     const tbody = document.getElementById('orderTableBody');
