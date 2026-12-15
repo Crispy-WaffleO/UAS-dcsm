@@ -60,20 +60,6 @@ app.post('/users/register', async (req, res) => {
   }
 });
 
-// ---------- OIDC Logout: redirect ke Authentik logout ----------
-function authLogout(req, res) {
-  const issuer = process.env.AUTH_ISSUER;
-  if (!issuer) {
-    return res.status(503).json({ error: 'oidc_not_configured' });
-  }
-  const authentikBase = issuer.replace("https://", "http://");
-  const appSlug = "ecomm-app";
-  const frontendUrl = process.env.FRONTEND_URL || "http://192.168.74.167";
-  const nextUrl = encodeURIComponent(frontendUrl + "/index.html");
-  const logoutUrl = `${authentikBase}/application/${appSlug}/logout/?next=${nextUrl}`;
-  res.redirect(logoutUrl);
-}
-
 // ---------- Login ----------
 app.post('/users/login', async (req, res) => {
   const { email, password } = req.body;
@@ -100,7 +86,43 @@ app.get('/auth/login', (req, res) => {
   oidc.loginRedirect(req, res);
 });
 
-app.get("/auth/logout", authLogout);
+// ---------- OIDC Callback ----------
+app.get('/auth/callback', (req, res) => {
+  oidc.handleCallback(req, res, {
+    pool,
+    signToken: (user) => jwt.sign(
+      { sub: user.id, email: user.email, isAdmin: user.is_admin },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    ),
+    publish,
+  });
+});
+
+// ---------- Dapatkan user login saat ini (dari JWT) ----------
+app.get('/users/me', async (req, res) => {
+  const auth = req.headers.authorization || '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  if (!m) return res.status(401).json({ error: 'missing_token' });
+  try {
+    const payload = jwt.verify(m[1], JWT_SECRET);
+    const { rows } = await pool.query(
+      'SELECT id, name, email, is_admin, created_at FROM users WHERE id = $1',
+      [payload.sub]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'user_not_found' });
+    const user = rows[0];
+    res.json({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      is_admin: user.is_admin,
+      isAdmin: user.is_admin,
+    });
+  } catch (err) {
+    return res.status(401).json({ error: 'invalid_token' });
+  }
+});
 
 // ---------- Event consumer: update ringkasan order ----------
 async function handleOrderCreated(routingKey, payload) {

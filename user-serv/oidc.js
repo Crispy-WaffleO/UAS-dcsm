@@ -138,7 +138,7 @@ async function handleCallback(req, res, deps) {
     const email = (userinfo.email || '').toLowerCase();
     if (!email) return res.status(401).json({ error: 'oidc_no_email' });
     const groups = Array.isArray(userinfo.groups) ? userinfo.groups : [];
-    const isAdmin = groups.includes(ADMIN_GROUP);
+    const isAdmin = groups.some((g) => g.name === ADMIN_GROUP);
     const name = userinfo.name || userinfo.preferred_username || email.split('@')[0];
 
     const found = await deps.pool.query('SELECT * FROM users WHERE email = $1', [email]);

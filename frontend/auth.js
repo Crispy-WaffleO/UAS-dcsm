@@ -44,24 +44,10 @@ function redirectIfLoggedIn() {
   }
 }
 
-function doLogout() {
-  // 1. Hapus token lokal (JWT disimpan di localStorage)
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-  // 2. Redirect ke backend logout endpoint.
-  //    AUTH_ISSUER hanya tersedia di backend (user-serv.yaml), TIDAK di frontend.
-  //    Backend akan handle redirect ke Authentik untuk revoke session di sana,
-  //    lalu Authentik kembali ke index.html. Dengan begitu sesi Authentik
-  //    benar-benar putus, bukan cuma localStorage yang dibersihkan.
-  window.location.href = '/api/user/auth/logout';
-}
-
-// Isi label session + tombol logout di topbar (dipanggil di halaman ber-nav)
+// Isi label session di topbar (dipanggil di halaman ber-nav)
 function renderSessionLabel() {
   const label = document.getElementById('sessionLabel');
   if (label && state.user) label.textContent = `login sebagai ${state.user.name}`;
-  const logoutBtn = document.getElementById('logoutBtn');
-  if (logoutBtn) logoutBtn.addEventListener('click', doLogout);
 }
 
 // OIDC via Authentik: tangkap #token=... dari redirect /auth/callback,
