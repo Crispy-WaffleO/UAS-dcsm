@@ -85,69 +85,43 @@ app.post('/users/login', async (req, res) => {
 app.get('/auth/login', (req, res) => {
   oidc.loginRedirect(req, res);
 });
+
+// ---------- OIDC Callback ----------
 app.get('/auth/callback', (req, res) => {
   oidc.handleCallback(req, res, {
     pool,
-    publish,
-    signToken: (u) => jwt.sign(
-      { sub: u.id, email: u.email, isAdmin: u.is_admin },
+    signToken: (user) => jwt.sign(
+      { sub: user.id, email: user.email, isAdmin: user.is_admin },
       JWT_SECRET,
       { expiresIn: '7d' }
     ),
+    publish,
   });
 });
 
-// ---------- OIDC Logout: redirect ke Authentik logout ----------
-app.get('/auth/logout', (req, res) => {
-  const authentikBase = process.env.AUTH_ISSUER
-    ? process.env.AUTH_ISSUER.replace('https://', 'http://')
-    : 'http://10.168.153.109:9000';
-  const appSlug = 'ecomm-app';
-  const frontendUrl = process.env.FRONTEND_URL || 'http://192.168.74.167';
-  const nextUrl = encodeURIComponent(frontendUrl + '/index.html');
-  const logoutUrl = `${authentikBase}/application/${appSlug}/logout/?next=${nextUrl}`;
-  res.redirect(logoutUrl);
-});
-
-function authMiddleware(req, res, next) {
-  const header = req.headers.authorization;
-  if (!header) return res.status(401).json({ error: 'missing_token' });
-  const token = header.replace('Bearer ', '');
+// ---------- Dapatkan user login saat ini (dari JWT) ----------
+app.get('/users/me', async (req, res) => {
+  const auth = req.headers.authorization || '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  if (!m) return res.status(401).json({ error: 'missing_token' });
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ error: 'invalid_token' });
+    const payload = jwt.verify(m[1], JWT_SECRET);
+    const { rows } = await pool.query(
+      'SELECT id, name, email, is_admin, created_at FROM users WHERE id = $1',
+      [payload.sub]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'user_not_found' });
+    const user = rows[0];
+    res.json({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      is_admin: user.is_admin,
+      isAdmin: user.is_admin,
+    });
+  } catch (err) {
+    return res.status(401).json({ error: 'invalid_token' });
   }
-}
-
-function requireOwnerOrAdmin(req, res, resourceUserId) {
-  if (req.user.isAdmin) return true;
-  if (req.user.sub === resourceUserId) return true;
-  return false;
-}
-
-app.get('/users/me', authMiddleware, async (req, res) => {
-  const { rows } = await pool.query(
-    `SELECT u.id, u.name, u.email, u.is_admin, u.created_at, s.last_order_id, s.last_order_total, s.total_orders
-     FROM users u LEFT JOIN user_order_summary s ON s.user_id = u.id
-     WHERE u.id = $1`,
-    [req.user.sub]
-  );
-  if (!rows[0]) return res.status(404).json({ error: 'not_found' });
-  res.json(rows[0]);
-});
-
-app.get('/users/:id', authMiddleware, async (req, res) => {
-  if (!requireOwnerOrAdmin(req, res, req.params.id)) {
-    return res.status(403).json({ error: 'forbidden' });
-  }
-  const { rows } = await pool.query(
-    'SELECT id, name, email, created_at FROM users WHERE id = $1',
-    [req.params.id]
-  );
-  if (!rows[0]) return res.status(404).json({ error: 'not_found' });
-  res.json(rows[0]);
 });
 
 // ---------- Event consumer: update ringkasan order ----------

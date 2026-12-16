@@ -17,7 +17,7 @@
   </nav>
   <div class="session">
     <span id="sessionLabel"></span>
-    <button id="logoutBtn" class="ghost">Keluar</button>
+
   </div>
 </header>
 
@@ -35,15 +35,16 @@
 
 <script src="auth.js"></script>
 <script>
-  requireLogin();
-  renderSessionLabel();
+  (async () => {
+    await requireLogin();
 
-  if (state.user?.isAdmin) {
-    const adminLink = document.createElement('a');
-    adminLink.href = 'admin-orders.html';
-    adminLink.textContent = 'Semua Order (Admin)';
-    document.getElementById('mainNav').appendChild(adminLink);
-  }
+    if (state.user?.isAdmin) {
+      const adminLink = document.createElement('a');
+      adminLink.href = 'admin-orders.html';
+      adminLink.textContent = 'Semua Order (Admin)';
+      document.getElementById('mainNav').appendChild(adminLink);
+    }
+  })();
 
   async function loadCart() {
     const tbody = document.getElementById('cartTableBody');

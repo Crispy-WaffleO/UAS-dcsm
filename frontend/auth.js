@@ -29,11 +29,19 @@ function money(n) {
 }
 
 // Panggil ini di halaman yang WAJIB login (home/cart/history).
-// Kalau belum ada token, langsung tendang ke halaman login.
-function requireLogin() {
-  if (!state.token || !state.user) {
-    window.location.href = 'index.html';
+// Validasi token ke server sebelum menampilkan konten.
+// Kalau token tidak valid, bersihkan localStorage dan tendang ke login.
+async function requireLogin() {
+  const token = localStorage.getItem('token');
+  if (!token) return location.replace('/index.html');
+  const r = await fetch('/api/user/users/me', { headers: { Authorization: 'Bearer ' + token } });
+  if (!r.ok) {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    return location.replace('/index.html');
   }
+  state.user = await r.json();
+  renderSessionLabel();
 }
 
 // Panggil ini di halaman login/register.
@@ -44,27 +52,10 @@ function redirectIfLoggedIn() {
   }
 }
 
-function doLogout() {
-  // 1. Hapus token lokal
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-  // 2. Redirect ke Authentik logout untuk revoke session di sisi Authentik
-  //    URL ini dibuat dari AUTH_ISSUER dan APP_SLUG di k3s/secrets/authentik-oidc.template.yaml
-  //    dan FRONTEND_URL. Fallback ke URL standar jika env belum di-set.
-  const authentikBase = (typeof AUTH_ISSUER !== 'undefined' && AUTH_ISSUER) ? AUTH_ISSUER.replace('https://', 'http://') : 'http://10.168.153.109:9000';
-  const appSlug = 'ecomm-app';
-  const frontendUrl = (typeof FRONTEND_URL !== 'undefined' && FRONTEND_URL) ? FRONTEND_URL : 'http://192.168.74.167';
-  const nextUrl = encodeURIComponent(frontendUrl + '/index.html');
-  const logoutUrl = `${authentikBase}/application/${appSlug}/logout/?next=${nextUrl}`;
-  window.location.href = logoutUrl;
-}
-
-// Isi label session + tombol logout di topbar (dipanggil di halaman ber-nav)
+// Isi label session di topbar (dipanggil di halaman ber-nav)
 function renderSessionLabel() {
   const label = document.getElementById('sessionLabel');
   if (label && state.user) label.textContent = `login sebagai ${state.user.name}`;
-  const logoutBtn = document.getElementById('logoutBtn');
-  if (logoutBtn) logoutBtn.addEventListener('click', doLogout);
 }
 
 // OIDC via Authentik: tangkap #token=... dari redirect /auth/callback,
