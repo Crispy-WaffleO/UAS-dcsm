@@ -16,6 +16,14 @@
 # Semua konfigurasi S3 dimuat dari $HOME/ecomm-app/.env.local.
 set -euo pipefail
 
+# ---------- Exception handler ----------
+handle_error() {
+  local line=$1
+  echo "FATAL: error pada baris $line — restore-local DIGAGALKAN" >&2
+  exit 1
+}
+trap 'handle_error $LINENO' ERR
+
 ENV_FILE="$HOME/ecomm-app/.env.local"
 [ -f "$ENV_FILE" ] || { echo "FATAL: $ENV_FILE tidak ada" >&2; exit 2; }
 # shellcheck disable=SC1090
@@ -39,7 +47,15 @@ LOGDIR="$BASE_DIR/logs"
 TS_ARG="${1:-}"
 LOG="$LOGDIR/restore-local.log"
 mkdir -p "$LOGDIR"
-exec >>"$LOG" 2>&1
+
+echo "=== restore-local start $(date -u +%FT%TZ) (target: VM ini / localhost) ==="
+echo "S3 endpoint: $S3_ENDPOINT"
+echo "S3 bucket:   $S3_BUCKET"
+echo "Log:         $LOG"
+echo ""
+echo "=== restore-local start $(date -u +%FT%TZ) ===" >> "$LOG"
+echo "S3 endpoint: $S3_ENDPOINT" >> "$LOG"
+echo "S3 bucket:   $S3_BUCKET" >> "$LOG"
 
 KUBECTL="sudo -n kubectl"
 NS="ecomm"
@@ -61,19 +77,37 @@ fi
 
 [ -d "$IMG_SRC" ] || { echo "FATAL: direktori gambar $IMG_SRC tidak ada" >&2; exit 2; }
 
-echo "=== restore-local start $TS_ARG (target: VM ini / localhost) ==="
 echo "Sumber gambar: $IMG_SRC"
 echo "Sumber dump DB: $DUMP_DIR (file *-$TS_ARG.sql.gz)"
 echo "Manifest: $MANIFEST"
+
+# ---------- Pre-flight: cek koneksi S3 ----------
+echo "=== Pre-flight: cek koneksi S3 ==="
+python3 - "$S3_BUCKET" <<'PYEOF'
+import boto3, os, sys
+from botocore.client import Config
+bucket = sys.argv[1]
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
+s3 = boto3.client('s3', endpoint_url=endpoint,
+    aws_access_key_id=ak, aws_secret_access_key=sk,
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
+s3.head_bucket(Bucket=bucket)
+print(f'OK: bucket {bucket} reachable di {endpoint}')
+PYEOF
 
 # ---------- 1. Verifikasi SHA-256 berkas backup sebelum restore ----------
 echo "=== Verifikasi SHA-256 berkas backup sebelum restore ==="
 ok=1
 while IFS= read -r line; do
-  case "$line" in ''|\#*|*---*|timestamp=*|target=*|s3_*) continue ;; esac
+  case "$line" in ''|\#*|*---*|timestamp=*|target=*|s3_*|'backup-local manifest') continue ;; esac
   hash=$(echo "$line" | awk '{print $1}')
   filepath=$(echo "$line" | sed 's/^[^ ]*  //')
   [ -z "$filepath" ] && continue
+  # Hanya verifikasi file yang terkait dengan timestamp yang di-restore
+  echo "$filepath" | grep -qE -- "-$TS_ARG|images/$TS_ARG" || continue
   full="$BASE_DIR/$filepath"
   if [ ! -f "$full" ]; then
     echo "PERHATIAN: berkas tidak ditemukan $full"; ok=0; continue
@@ -81,11 +115,10 @@ while IFS= read -r line; do
   actual=$(sha256sum "$full" | awk '{print $1}')
   if [ "$actual" != "$hash" ]; then
     echo "PERHATIAN: SHA-256 tidak cocok untuk $filepath"; ok=0
-  else
-    echo "OK: $filepath"
   fi
 done < "$MANIFEST"
-[ "$ok" = "1" ] || echo "Peringatan: ada berkas backup yang tidak cocok (lanjut dengan hati-hati)"
+[ "$ok" = "1" ] || { echo "Peringatan: ada berkas backup yang tidak cocok" >&2; exit 1; }
+echo "Semua berkas backup untuk $TS_ARG diverifikasi OK"
 
 # ---------- 2. Restore 4 database ----------
 for pair in "${PAIRS[@]}"; do
@@ -136,7 +169,7 @@ def ctype_of(name):
     if lf.endswith('.webp'): return 'image/webp'
     return 'application/octet-stream'
 
-n_ok=n_skip=n_del=0
+n_ok=n_skip=n_del=n_fail=0
 for root,_,files in os.walk(srcdir):
     for f in sorted(files):
         lf=f.lower()
@@ -159,12 +192,27 @@ for root,_,files in os.walk(srcdir):
             except ClientError as e:
                 print(f'WARN gagal hapus {key}: {e}')
             continue
-        s3.upload_file(full, bucket, key, ExtraArgs={'ContentType': ctype_of(f)})
-        print(f'ALLOW {key} sha256={local[:16]}... cocok DB -> diupload')
-        n_ok+=1
-print(f'total upload {n_ok} file, hapus (tidak cocok/yatim) {n_del} file')
+        # Upload dan VERIFIKASI hash setelah upload
+        try:
+            s3.upload_file(full, bucket, key, ExtraArgs={'ContentType': ctype_of(f)})
+            obj = s3.get_object(Bucket=bucket, Key=key)
+            remote_data = obj['Body'].read()
+            remote_hash = hashlib.sha256(remote_data).hexdigest()
+            if remote_hash != local:
+                print(f'FAIL  {key} upload terverifikasi GAGAL: remote={remote_hash[:16]}... local={local[:16]}...')
+                n_fail += 1
+                continue
+            print(f'ALLOW {key} sha256={local[:16]}... cocok DB -> diupload & terverifikasi')
+            n_ok += 1
+        except ClientError as e:
+            print(f'FAIL  {key} upload error: {e}')
+            n_fail += 1
+print(f'total upload {n_ok} file, hapus (tidak cocok/yatim) {n_del} file, gagal {n_fail} file')
 print('objects:', [(o['Key'], o['Size']) for o in
     s3.list_objects_v2(Bucket=bucket).get('Contents', [])])
+if n_fail > 0:
+    print('FATAL: ada file yang gagal diupload/diverifikasi', file=sys.stderr)
+    sys.exit(1)
 PYEOF
 
 # ---------- 4. Verifikasi SHA-256 setelah restore + smoke test ----------
@@ -198,4 +246,29 @@ echo "Products count: $prc"
 echo "=== Restart app agar sinkron dengan state yang di-restore ==="
 $KUBECTL rollout restart -n "$NS" deploy/user-serv deploy-product-serv deploy-cart-serv deploy-order-serv >/dev/null 2>&1 || echo "(restart app dilewati)"
 
-echo "SELESAI restore-local $TS_ARG"
+echo ""
+echo "=== Konfirmasi hash S3 setelah restore ==="
+python3 - "$S3_BUCKET" <<'PYEOF'
+import boto3, hashlib, os
+from botocore.client import Config
+bucket = os.environ['S3_BUCKET']
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
+s3 = boto3.client('s3', endpoint_url=endpoint,
+    aws_access_key_id=ak, aws_secret_access_key=sk,
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
+resp = s3.list_objects_v2(Bucket=bucket)
+objs = resp.get('Contents', [])
+print(f'Total objek di S3 bucket "{bucket}": {len(objs)}')
+for o in sorted(objs, key=lambda x: x['Key']):
+    data = s3.get_object(Bucket=bucket, Key=o['Key'])['Body'].read()
+    h = hashlib.sha256(data).hexdigest()
+    print(f'  {o["Key"]}  {o["Size"]}B  sha256={h}')
+PYEOF
+
+echo ""
+echo "SELESAI restore-local $TS_ARG — BACKUP DAN RESTORE BERHASIL DENGAN LANCAR"
+
+echo "=== restore-local OK $TS_ARG ===" >> "$LOG"
