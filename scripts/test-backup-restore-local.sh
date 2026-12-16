@@ -10,15 +10,25 @@
 #   5. Verifikasi pulih                -> hash S3 == hash DB lagi, state kembali seperti sebelum
 #
 # Tidak ada remote SSH/SFTP; semua proses terjadi di VM ini.
+# Konfigurasi S3 dimuat dari $HOME/ecomm-app/.env.local.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-S3_ENDPOINT="${S3_ENDPOINT:-http://10.43.139.187:8333}"
-S3_BUCKET="${S3_BUCKET:-product-images}"
-S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-ecomm-access-key-001}"
-S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-ecomm-secret-key-001}"
-export S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
+ENV_FILE="$HOME/ecomm-app/.env.local"
+[ -f "$ENV_FILE" ] || { echo "FATAL: $ENV_FILE tidak ada" >&2; exit 2; }
+# shellcheck disable=SC1090
+source "$ENV_FILE"
 
+# Validasi variabel wajib dari .env.local
+for v in S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY; do
+  [ -n "${!v:-}" ] || { echo "FATAL: variabel $v tidak diatur di $ENV_FILE" >&2; exit 2; }
+done
+
+# Ekspor ke environment agar dibaca oleh python (boto3)
+export S3_ENDPOINT S3_BUCKET S3_REGION="${S3_REGION:-default}"
+export S3_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+export S3_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 NS="ecomm"
 STATE_FILE="/tmp/ecomm-test-unauthorized.txt"
 
@@ -34,13 +44,17 @@ bash "$SCRIPT_DIR/backup-local.sh"
 # ---------- Langkah 2: simulasi perubahan data gambar tidak sah ----------
 echo ""
 echo ">>> [2/5] Simulasi perubahan data gambar tidak sah ..."
-python3 - "$STATE_FILE" "$S3_ENDPOINT" "$S3_BUCKET" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" <<'PYEOF'
+python3 - "$STATE_FILE" "$S3_BUCKET" <<'PYEOF'
 import boto3, hashlib, os, subprocess, sys
 from botocore.client import Config
-state_file, endpoint, bucket, ak, sk = sys.argv[1:6]
+state_file, bucket = sys.argv[1], sys.argv[2]
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
 s3 = boto3.client('s3', endpoint_url=endpoint,
     aws_access_key_id=ak, aws_secret_access_key=sk,
-    region_name='default', config=Config(s3={'addressing_style': 'path'}))
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
 
 # Daftar kunci objek yang SEBENARNYA ada di S3
 s3_keys = set()
@@ -96,17 +110,21 @@ PYEOF
 # ---------- Langkah 3: konfirmasi integritas rusak ----------
 echo ""
 echo ">>> [3/5] Konfirmasi integritas rusak (hash S3 vs hash DB) ..."
-python3 - "$STATE_FILE" "$S3_ENDPOINT" "$S3_BUCKET" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" <<'PYEOF'
+python3 - "$STATE_FILE" "$S3_BUCKET" <<'PYEOF'
 import hashlib, sys
 import boto3
 from botocore.client import Config
-state_file, endpoint, bucket, ak, sk = sys.argv[1:6]
+state_file, bucket = sys.argv[1], sys.argv[2]
 kv = dict(l.split('=', 1) for l in open(state_file).read().splitlines() if '=' in l)
 key = kv['image_key']
 dbhash = kv['db_hash_expected']
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
 s3 = boto3.client('s3', endpoint_url=endpoint,
     aws_access_key_id=ak, aws_secret_access_key=sk,
-    region_name='default', config=Config(s3={'addressing_style': 'path'}))
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
 obj = s3.get_object(Bucket=bucket, Key=key)
 now = hashlib.sha256(obj['Body'].read()).hexdigest()
 print(f'Kunci: {key}')
@@ -126,17 +144,21 @@ bash "$SCRIPT_DIR/restore-local.sh"
 # ---------- Langkah 5: verifikasi pulih ----------
 echo ""
 echo ">>> [5/5] Verifikasi pulih (state kembali seperti sebelum perubahan) ..."
-python3 - "$STATE_FILE" "$S3_ENDPOINT" "$S3_BUCKET" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" <<'PYEOF'
+python3 - "$STATE_FILE" "$S3_BUCKET" <<'PYEOF'
 import hashlib, subprocess, sys
 import boto3
 from botocore.client import Config
-state_file, endpoint, bucket, ak, sk = sys.argv[1:6]
+state_file, bucket = sys.argv[1], sys.argv[2]
 kv = dict(l.split('=', 1) for l in open(state_file).read().splitlines() if '=' in l)
 key = kv['image_key']
 dbhash_expected = kv['db_hash_expected']
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
 s3 = boto3.client('s3', endpoint_url=endpoint,
     aws_access_key_id=ak, aws_secret_access_key=sk,
-    region_name='default', config=Config(s3={'addressing_style': 'path'}))
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
 # Hash DB sekarang (sesudah restore)
 db = subprocess.run(['sudo','-n','kubectl','exec','-n','ecomm','product-db-0',
     '--','psql','-U','postgres','-d','product_db','-tA',

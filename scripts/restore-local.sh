@@ -10,9 +10,26 @@
 # Alur (mengikuti pola K13/K14):
 #   1. Verifikasi SHA-256 berkas backup sebelum restore
 #   2. Restore 4 DB (DROP/CREATE schema, import pg_dump)
-#   3. Restore gambar ke S3 lokal (hanya file yang SHA-256-nya cocok DB)
+#   3. Restore gambar ke S3 (hanya file yang SHA-256-nya cocok DB)
 #   4. Verifikasi SHA-256 setelah restore + smoke test
+#
+# Semua konfigurasi S3 dimuat dari $HOME/ecomm-app/.env.local.
 set -euo pipefail
+
+ENV_FILE="$HOME/ecomm-app/.env.local"
+[ -f "$ENV_FILE" ] || { echo "FATAL: $ENV_FILE tidak ada" >&2; exit 2; }
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+
+# Validasi variabel wajib dari .env.local
+for v in S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY; do
+  [ -n "${!v:-}" ] || { echo "FATAL: variabel $v tidak diatur di $ENV_FILE" >&2; exit 2; }
+done
+
+# Ekspor ke environment agar dibaca oleh python (boto3)
+export S3_ENDPOINT S3_BUCKET S3_REGION="${S3_REGION:-default}"
+export S3_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+export S3_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
 
 BASE_DIR="$HOME/backup-local"
 DUMP_DIR="$BASE_DIR/dumps"
@@ -23,13 +40,6 @@ TS_ARG="${1:-}"
 LOG="$LOGDIR/restore-local.log"
 mkdir -p "$LOGDIR"
 exec >>"$LOG" 2>&1
-
-# --- Konfigurasi S3 (sama persis dengan backup-local.sh: SeaweedFS S3 gateway) ---
-S3_ENDPOINT="${S3_ENDPOINT:-http://10.43.139.187:8333}"
-S3_BUCKET="${S3_BUCKET:-product-images}"
-S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-ecomm-access-key-001}"
-S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-ecomm-secret-key-001}"
-export S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
 
 KUBECTL="sudo -n kubectl"
 NS="ecomm"
@@ -90,16 +100,20 @@ for pair in "${PAIRS[@]}"; do
   echo "OK: $db di-restore"
 done
 
-# ---------- 3. Restore gambar ke S3 lokal ----------
+# ---------- 3. Restore gambar ke S3 ----------
 echo "restore gambar dari $IMG_SRC ke $S3_ENDPOINT/$S3_BUCKET ..."
-python3 - "$IMG_SRC" "$S3_ENDPOINT" "$S3_BUCKET" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" <<'PYEOF'
+python3 - "$IMG_SRC" "$S3_BUCKET" <<'PYEOF'
 import boto3, hashlib, os, subprocess, sys
 from botocore.client import Config
 from botocore.exceptions import ClientError
-srcdir, endpoint, bucket, ak, sk = sys.argv[1:6]
+srcdir, bucket = sys.argv[1], sys.argv[2]
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
 s3 = boto3.client('s3', endpoint_url=endpoint,
     aws_access_key_id=ak, aws_secret_access_key=sk,
-    region_name='default', config=Config(s3={'addressing_style': 'path'}))
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
 
 # Acak truth dari DB: image_key -> image_sha256
 db = subprocess.run(['sudo','-n','kubectl','exec','-n','ecomm','product-db-0',
@@ -128,7 +142,6 @@ for root,_,files in os.walk(srcdir):
         lf=f.lower()
         if not lf.endswith(('.jpg','.jpeg','.png','.webp')): continue
         full=os.path.join(root,f)
-        # rel dari srcdir sudah mencakup 'products/' karena backup menurunkan kunci utuh
         key=os.path.relpath(full, srcdir).replace(os.sep,'/')
         local=sha256_file(full)
         expected=truth.get(key,'')
@@ -185,4 +198,4 @@ echo "Products count: $prc"
 echo "=== Restart app agar sinkron dengan state yang di-restore ==="
 $KUBECTL rollout restart -n "$NS" deploy/user-serv deploy-product-serv deploy-cart-serv deploy-order-serv >/dev/null 2>&1 || echo "(restart app dilewati)"
 
-echo "SELESAI restore-local $TS_ARG. Verifikasi via app: curl -s http://10.43.139.187:8333/  (SeaweedFS S3) / health endpoint masing-masing servis"
+echo "SELESAI restore-local $TS_ARG"

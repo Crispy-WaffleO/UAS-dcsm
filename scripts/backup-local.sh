@@ -4,12 +4,24 @@
 # Digunakan untuk pengujian backup/restore secara mandiri:
 #   backup lokal -> (simulasi perubahan tidak sah) -> restore lokal.
 #
-# Layout tujuan: $HOME/backup-local/
-#   dumps/        -> pg_dump gzip per database
-#   images/<ts>/  -> objek gambar diunduh dari SeaweedFS S3 (:8333)
-#   manifests/    -> file SHA-256 + metadata setiap backup
-#   logs/         -> log eksekusi
+# Semua konfigurasi S3 dimuat dari $HOME/ecomm-app/.env.local.
+# Tidak ada nilai default yang dikodekan secara langsung dalam skrip ini.
 set -euo pipefail
+
+ENV_FILE="$HOME/ecomm-app/.env.local"
+[ -f "$ENV_FILE" ] || { echo "FATAL: $ENV_FILE tidak ada" >&2; exit 2; }
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+
+# Validasi variabel wajib dari .env.local
+for v in S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY; do
+  [ -n "${!v:-}" ] || { echo "FATAL: variabel $v tidak diatur di $ENV_FILE" >&2; exit 2; }
+done
+
+# Ekspor ke environment agar dibaca oleh python (boto3)
+export S3_ENDPOINT S3_BUCKET S3_REGION="${S3_REGION:-default}"
+export S3_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+export S3_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
 
 BASE_DIR="$HOME/backup-local"
 DUMP_DIR="$BASE_DIR/dumps"
@@ -24,15 +36,6 @@ exec >>"$LOG" 2>&1
 
 echo "=== backup-local start $TS (target: VM ini / localhost) ==="
 
-# --- Konfigurasi S3 (SeaweedFS S3 gateway di dalam cluster, reachable via kube-proxy) ---
-# Semua 5 objek gambar produk berada di sini (bukan MicroCeph :8080 yang hanya punya 2).
-# Bisa di-override via env variabel sebelum menjalankan skrip.
-S3_ENDPOINT="${S3_ENDPOINT:-http://10.43.139.187:8333}"
-S3_BUCKET="${S3_BUCKET:-product-images}"
-S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-ecomm-access-key-001}"
-S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-ecomm-secret-key-001}"
-export S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
-
 KUBECTL="sudo -n kubectl"
 NS="ecomm"
 
@@ -45,15 +48,19 @@ for pod in "${!DBS[@]}"; do
   echo "  -> $DUMP_DIR/$db-$TS.sql.gz ($(stat -c %s "$DUMP_DIR/$db-$TS.sql.gz") bytes)"
 done
 
-# ---------- 2. Unduh seluruh objek gambar dari S3 lokal ----------
+# ---------- 2. Unduh seluruh objek gambar dari S3 ----------
 echo "unduh gambar dari $S3_ENDPOINT/$S3_BUCKET -> $IMG_DIR/$TS ..."
-python3 - "$IMG_DIR/$TS" "$S3_ENDPOINT" "$S3_BUCKET" "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" <<'PYEOF'
+python3 - "$IMG_DIR/$TS" "$S3_BUCKET" <<'PYEOF'
 import boto3, os, sys
 from botocore.client import Config
-dest, endpoint, bucket, ak, sk = sys.argv[1:6]
+dest, bucket = sys.argv[1], sys.argv[2]
+endpoint = os.environ['S3_ENDPOINT']
+ak = os.environ['S3_ACCESS_KEY_ID']
+sk = os.environ['S3_SECRET_ACCESS_KEY']
 s3 = boto3.client('s3', endpoint_url=endpoint,
     aws_access_key_id=ak, aws_secret_access_key=sk,
-    region_name='default', config=Config(s3={'addressing_style': 'path'}))
+    region_name=os.environ.get('S3_REGION', 'default'),
+    config=Config(s3={'addressing_style': 'path'}))
 os.makedirs(dest, exist_ok=True)
 n = 0
 paginator = s3.get_paginator('list_objects_v2')
